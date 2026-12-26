@@ -1,19 +1,12 @@
 # Azure Kubernetes Service (AKS) Terraform Module
 
-This Terraform module creates Azure Kubernetes Service (AKS) clusters with standardized naming conventions, tagging, and integrated ArgoCD management for GitOps deployments.
+Create an AKS cluster for Argo CD or register a workload cluster with an existing Argo CD installation.
 
-## Overview
+## Architecture
 
-The module simplifies the creation of AKS clusters by:
+![AKS workload registration. Terraform grants the Argo CD identity access to the workload cluster. It writes the cluster Secret to management AKS directly or stores the endpoint and CA in Key Vault for ESO.](docs/architecture/architecture.svg)
 
-- Creating AKS clusters with customizable node pools and configurations
-- Generating standardized resource names based on environment
-- Supporting both management and workload cluster configurations
-- Integrating with ArgoCD for automated cluster onboarding
-- Configuring Azure Workload Identity for secure authentication
-- Supporting Azure Monitor and Azure Policy addons
-- Applying consistent tags inherited from resource group
-- Managing role-based access control (RBAC) with Azure AD integration
+[Editable diagram](docs/architecture/architecture.drawio) · [Source references](docs/architecture/brief.md) · [Argo CD cluster Secret](docs/argocd-cluster-secret.md)
 
 ## Usage
 
@@ -25,153 +18,30 @@ All four onboarding examples use AzureRM 5.
 The module specifies manual node provisioning to retain its existing system and user node pools.
 Read the [AzureRM 5 upgrade guide](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.16.0/website/docs/guides/5.0-upgrade-guide.html.markdown) before upgrading an existing deployment.
 
-## Development checks
-
-Install the tools in `.tool-versions` and run `scripts/verify.sh`.
-Use `git config core.hooksPath .githooks` to check staged Terraform formatting.
-After changing the module interface, regenerate this reference with `terraform-docs .`.
-The checks initialize the example roots with their committed lockfiles and without an HCP Terraform backend.
-The node provisioning test uses mocked providers.
-
-Trivy checks the module and examples. The scoped exceptions for disk encryption and Key Vault metadata expire on 2027-03-31.
-Supply `disk_encryption_set_id` for customer-managed disk keys. AKS uses platform-managed keys by default.
-The declarative example requires a registration expiry. Set `key_vault_config.expiration_date` to an RFC 3339 timestamp and refresh both entries before it expires.
-The two entries contain the API URL and CA certificate. Argo CD authenticates separately using workload identity.
-
-Terraform checks can also be dispatched from GitHub Actions.
-The release workflow verifies the default-branch commit before the shared GitVersion workflow tags and publishes it.
-Dispatch the release workflow with dry-run enabled to calculate the next version and notes.
-
-## Naming Convention
-
-The module automatically generates resource names using the following pattern:
-
-**AKS Cluster:**
-```
-{environment}-aks-{cluster_name}
-```
-
-**Environment values:**
-- `production`
-- `acceptance`
-- `integration`
-- `development`
-
-**Example:** A "platform" cluster in development environment:
-- AKS Cluster: `development-aks-platform`
-
 ## Features
 
-### Kubernetes Cluster
-- Configurable Kubernetes version
-- Automatic upgrade channels (stable, rapid, node-image, patch)
-- Multiple node pool support (system and user pools)
-- Azure CNI or Kubenet networking
-- Support for Azure Monitor Container Insights
-- Azure Policy integration
+| Deployment | Configuration | Who registers the cluster? |
+| --- | --- | --- |
+| Management | `is_mgmt_cluster = true` | Install Argo CD and configure federation separately. The [declarative management example](examples.d/declarative/mgmt/main.tf) creates the federated credentials in its own root. |
+| Automated workload | `is_mgmt_cluster = false` and `declarative_onboarding = false` | Terraform writes the cluster Secret to the management cluster. Point the Kubernetes provider at that cluster. |
+| Declarative workload | `is_mgmt_cluster = false` and `declarative_onboarding = true` | Terraform writes the API URL and CA to Key Vault. External Secrets Operator (ESO) creates the Secret from the Git configuration. |
 
-### ArgoCD Integration
+Both workload paths grant **Azure Kubernetes Service RBAC Cluster Admin** on the target cluster to the Argo CD identity's **principal ID**. The **client ID** identifies the application during login. Review the scope before using this role.
 
-The module supports two cluster types for ArgoCD GitOps management:
+### Cluster configuration
 
-#### Management Cluster (is_mgmt_cluster = true)
-- Hosts the ArgoCD control plane
-- Creates federated identity credentials for ArgoCD server workload identity
-- Manages cluster secrets for target clusters
+- **Network.** Supply an existing resource group, VNet and subnet. The module uses overlay networking with a fixed pod CIDR of `100.64.0.0/16`. Set `enable_private_cluster = true` for a private API, as all four examples do. The module defaults to a public API.
+- **Compute.** Configure one system pool and optional user pools. Set `auto_scaler` for the system pool or choose a disk encryption set for customer-managed keys.
+- **Identity and monitoring.** The module enables the OIDC issuer, workload identity, Azure RBAC and Azure Policy. Supply an existing Log Analytics workspace for Container Insights.
+- **Naming and tags.** A development cluster for `platform` in West Europe with sequence `01` is named `dev-aks-platform-we-01`. Cluster and pool tags combine resource group tags with `custom_tags` and `managed-by = terraform`.
 
-#### Target/Workload Cluster (is_mgmt_cluster = false)
-- Automatically creates cluster secret in management cluster for ArgoCD discovery
-- Configures Azure RBAC permissions for ArgoCD workload identity
-- Uses `argocd-k8s-auth` with Azure Workload Identity for authentication
-- Supports automated cluster onboarding via Terraform
+## Verification
 
-### Authentication
+Run `scripts/verify.sh` with the tools in [`.tool-versions`](.tool-versions). It checks formatting, generated documentation, examples, lint, secrets and Trivy, and runs Terraform and OpenTofu mock tests. Regenerate the reference with `terraform-docs .` after interface changes.
 
-The module uses Azure Workload Identity for secure, keyless authentication:
-- No static credentials stored in cluster secrets
-- Leverages federated identity credentials
-- Automatic token rotation
-- RBAC permissions managed via Azure role assignments
+The [emulator test](scripts/verify-emulator.sh) covers AKS ARM create, refresh and destroy. Floci AZ 0.20.0 omits private API, OIDC, node-pool and administration properties on read. A subsequent plan proposes replacement. Test updates, private access and Argo CD sync in a disposable Azure environment.
 
-### Monitoring and Observability
-- Optional Azure Monitor integration for container insights
-- Log Analytics workspace integration
-- Prometheus metrics collection support
-
-## ArgoCD Cluster Secret Format
-
-For target clusters, the module automatically creates an ArgoCD cluster secret with the following configuration:
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: cluster-<cluster-name>
-  namespace: argocd
-  labels:
-    argocd.argoproj.io/secret-type: cluster
-type: Opaque
-data:
-  name: <cluster-name>
-  server: <aks-api-server-url>
-  config:
-    execProviderConfig:
-      command: argocd-k8s-auth
-      args: ["azure"]
-      apiVersion: client.authentication.k8s.io/v1beta1
-      env:
-        AAD_ENVIRONMENT_NAME: AzurePublicCloud
-        AZURE_CLIENT_ID: <workload-identity-client-id>
-        AZURE_TENANT_ID: <tenant-id>
-        AAD_LOGIN_METHOD: workloadidentity
-    tlsClientConfig:
-      insecure: false
-      caData: <base64-ca-cert>
-```
-
-This configuration:
-- Uses `argocd-k8s-auth` for Azure authentication
-- Leverages Azure Workload Identity for secure, federated authentication
-- Automatically retrieves tokens using federated credentials
-- Does not require storing static credentials
-
-## Prerequisites
-
-- Terraform >= 1.0
-- Azure provider configured
-- Existing Resource Group (can be created with the companion resource group module)
-- Existing Virtual Network and Subnet (can be created with the companion networking module)
-- Azure Workload Identity enabled on the management cluster (for ArgoCD integration)
-- ArgoCD installed in the management cluster (for cluster management)
-- Appropriate Azure permissions to create AKS clusters and assign roles
-
-## Tags
-
-The module automatically applies tags from the resource group plus:
-
-- All tags from the `resource_group` object
-- Custom tags from `custom_tags` variable
-- `managed-by`: "terraform"
-
-Tags are applied to:
-- AKS Cluster
-- Node Pools
-
-## Notes
-
-- The module requires Azure AD integration for RBAC
-- Workload Identity must be enabled on the management cluster for ArgoCD integration
-- ArgoCD service accounts must have proper annotations for Workload Identity
-- When using target clusters, ensure the management cluster's ArgoCD has necessary RBAC permissions
-- The cluster secret is created in the ArgoCD namespace of the management cluster
-- Azure CNI provides better performance but consumes more IP addresses than Kubenet
-- System node pools should be kept separate from user workloads for stability
-
-## Deployment and verification
-
-The four example roots accept their own subscription, network, Log Analytics, cluster version and relevant onboarding settings through variables. They use the local backend by default and the caller's configured Azure authentication. All four examples select private API networking. Use a runner with network reachability to the management cluster when registering workload clusters automatically. Supply the Argo CD identity object ID for Azure role assignment and client ID for application authentication.
-
-Terraform and OpenTofu module mocks cover the declared behavior. `scripts/verify-emulator.sh` tests the supported AKS ARM create, refresh and destroy operations using Floci AZ in its synthetic cluster mode. Floci AZ 0.20.0 does not round-trip the private API, OIDC, node-pool and administration properties, so a desired-state plan proposes replacement. Full idempotency, update coverage, private access and Argo CD sync require further emulator coverage or a real disposable Azure cluster.
+The scoped Trivy exceptions for disk encryption and Key Vault metadata expire on 2027-03-31.
 
 ## License
 
