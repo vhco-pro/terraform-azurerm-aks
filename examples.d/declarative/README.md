@@ -4,7 +4,7 @@ This directory contains examples for **declarative onboarding**, where cluster c
 
 ## Examples
 
-- **[mgmt/](./mgmt/)** - Management cluster that hosts ArgoCD (same as automated)
+- **[mgmt/](./mgmt/)** - Management cluster with separate identities for Argo CD and ESO
 - **[workload/](./workload/)** - Workload cluster with declarative onboarding
 
 ## How It Works
@@ -15,7 +15,7 @@ With declarative onboarding (`declarative_onboarding = true`):
 2. Install ArgoCD and External Secrets Operator
 3. Deploy workload cluster
 4. **Terraform stores cluster connection details in Azure Key Vault**
-5. External Secrets Operator syncs from Key Vault to create ArgoCD cluster secret
+5. Add the cluster overlay to Git. Argo CD syncs the ExternalSecret and ESO reads Key Vault to create the cluster Secret.
 6. Cluster appears in ArgoCD
 
 ## When to Use
@@ -27,5 +27,5 @@ With declarative onboarding (`declarative_onboarding = true`):
 
 ## Prerequisites
 
-- Azure Key Vault
+- Existing Azure Key Vault using Azure RBAC
 - External Secrets Operator (or similar) deployed in management cluster
