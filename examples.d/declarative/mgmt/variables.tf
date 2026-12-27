@@ -32,3 +32,13 @@ variable "subnet_name" {
   type        = string
   description = "Existing AKS node subnet name."
 }
+
+variable "key_vault_name" {
+  type        = string
+  description = "Existing Key Vault name for the declarative onboarding metadata."
+}
+
+variable "key_vault_resource_group_name" {
+  type        = string
+  description = "Resource group containing the existing Key Vault."
+}

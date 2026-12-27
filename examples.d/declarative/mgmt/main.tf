@@ -92,14 +92,7 @@ module "aks_mgmt" {
   }
 }
 
-# =============================================================================
-# Federated Credentials for ArgoCD Workload Identity
-# =============================================================================
-# Note: Federated credentials should be configured in the workspace, not in the module
-# This keeps the module decoupled and allows for workspace-specific configuration
-#
-# Example configuration:
-#
+# Both identities trust the management cluster's issuer.
 module "federated_credentials" {
   for_each = { for cred in local.federated_credentials : cred.purpose => cred }
   source   = "git::https://github.com/vhco-pro/terraform-azurerm-federated-credentials.git?ref=v0.1.0"
@@ -123,6 +116,15 @@ locals {
         {
           name      = "argocd-application-controller"
           namespace = "argocd"
+        }
+      ]
+    },
+    {
+      purpose = "argocd-prd-akv-access"
+      service_accounts = [
+        {
+          name      = "external-secrets"
+          namespace = "external-secrets"
         }
       ]
     }
